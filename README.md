@@ -9,6 +9,9 @@ This repo now includes:
 - anisotropic Gaussian noise sampling with the privacy-floor constraint,
 - per-example gradient clipping and noisy averaging,
 - a runnable end-to-end private linear regression example,
+- a PyTorch DP classifier trainer with microbatch clipping,
+- Opacus-backed privacy accounting,
+- CIFAR model/data utilities and a CLI experiment script,
 - tests for the core math.
 
 ## Setup
@@ -43,7 +46,12 @@ variance remains equal to standard DP-SGD, so the privacy floor is unchanged.
 - `anisotropic_dp_sgd/subspace.py`: public subspace estimation and projection
 - `anisotropic_dp_sgd/mechanism.py`: clipping and anisotropic Gaussian mechanism
 - `anisotropic_dp_sgd/linear_regression.py`: end-to-end training demo logic
+- `anisotropic_dp_sgd/models.py`: CIFAR-ready models
+- `anisotropic_dp_sgd/data.py`: CIFAR data loader construction
+- `anisotropic_dp_sgd/privacy.py`: Opacus RDP accountant wrapper
+- `anisotropic_dp_sgd/trainer.py`: PyTorch DP classifier training loop
 - `examples/private_linear_regression.py`: runnable experiment script
+- `experiments/train_cifar.py`: CIFAR anisotropic-vs-isotropic experiment CLI
 - `tests/`: basic verification of the implementation
 
 ## Run the example
@@ -59,6 +67,31 @@ The example trains a small private linear regression model twice:
 - once with anisotropic noise (`alpha=4`).
 
 It prints the final loss and checks that the privacy floor condition holds.
+
+## Run CIFAR experiments
+
+```bash
+source .venv/bin/activate
+PYTHONPATH=. python experiments/train_cifar.py \
+  --dataset cifar10 \
+  --model resnet18 \
+  --download \
+  --epochs 5 \
+  --batch-size 16 \
+  --physical-batch-size 4 \
+  --noise-multiplier 1.0 \
+  --alphas 0.0 4.0 \
+  --public-fraction 0.1 \
+  --public-subspace-rank 4 \
+  --public-subspace-batches 4
+```
+
+Notes:
+
+- `physical_batch_size` controls microbatching for per-sample gradient computation.
+- `public_fraction` is a convenience split for experimentation, not a privacy-valid
+  substitute for genuinely public data.
+- ResNet runs are much heavier than the small NumPy demo, especially on CPU.
 
 ## Run the tests
 

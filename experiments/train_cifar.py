@@ -1,0 +1,106 @@
+from __future__ import annotations
+
+import argparse
+import json
+from pathlib import Path
+
+import torch
+
+from anisotropic_dp_sgd import (
+    DPClassifierConfig,
+    build_cifar_loaders,
+    build_cifar_model,
+    train_private_classifier,
+)
+
+
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="Train CIFAR models with anisotropic DP-SGD.")
+    parser.add_argument("--dataset", default="cifar10", choices=["cifar10", "cifar100"])
+    parser.add_argument("--data-root", default="./data")
+    parser.add_argument("--download", action="store_true")
+    parser.add_argument("--model", default="resnet18", choices=["small_cnn", "resnet18", "resnet34"])
+    parser.add_argument("--epochs", type=int, default=5)
+    parser.add_argument("--batch-size", type=int, default=32)
+    parser.add_argument("--eval-batch-size", type=int, default=128)
+    parser.add_argument("--physical-batch-size", type=int, default=8)
+    parser.add_argument("--learning-rate", type=float, default=0.05)
+    parser.add_argument("--weight-decay", type=float, default=0.0)
+    parser.add_argument("--momentum", type=float, default=0.9)
+    parser.add_argument("--max-grad-norm", type=float, default=1.0)
+    parser.add_argument("--noise-multiplier", type=float, default=1.0)
+    parser.add_argument("--delta", type=float, default=1e-5)
+    parser.add_argument("--alphas", type=float, nargs="+", default=[0.0, 4.0])
+    parser.add_argument("--public-fraction", type=float, default=0.0)
+    parser.add_argument("--public-subspace-rank", type=int, default=4)
+    parser.add_argument("--public-subspace-batches", type=int, default=4)
+    parser.add_argument("--public-pretrain-epochs", type=int, default=0)
+    parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--device", default="cpu")
+    parser.add_argument("--num-workers", type=int, default=0)
+    parser.add_argument("--max-train-steps", type=int)
+    parser.add_argument("--max-eval-batches", type=int)
+    parser.add_argument("--output-json", type=Path)
+    return parser.parse_args()
+
+
+def main() -> None:
+    args = parse_args()
+    torch.manual_seed(args.seed)
+
+    device = torch.device(args.device)
+    loaders = build_cifar_loaders(
+        args.dataset,
+        data_root=args.data_root,
+        batch_size=args.batch_size,
+        eval_batch_size=args.eval_batch_size,
+        public_fraction=args.public_fraction,
+        num_workers=args.num_workers,
+        download=args.download,
+        seed=args.seed,
+    )
+
+    results: list[dict[str, object]] = []
+    for alpha in args.alphas:
+        model = build_cifar_model(args.model, num_classes=loaders.num_classes)
+        config = DPClassifierConfig(
+            epochs=args.epochs,
+            learning_rate=args.learning_rate,
+            max_grad_norm=args.max_grad_norm,
+            noise_multiplier=args.noise_multiplier,
+            delta=args.delta,
+            alpha=alpha,
+            public_subspace_rank=args.public_subspace_rank,
+            public_subspace_batches=args.public_subspace_batches,
+            physical_batch_size=args.physical_batch_size,
+            weight_decay=args.weight_decay,
+            momentum=args.momentum,
+            public_pretrain_epochs=args.public_pretrain_epochs,
+            max_train_steps=args.max_train_steps,
+            max_eval_batches=args.max_eval_batches,
+        )
+        artifacts = train_private_classifier(
+            model,
+            loaders.train_loader,
+            loaders.test_loader,
+            config=config,
+            device=device,
+            public_loader=loaders.public_loader,
+        )
+
+        summary = {
+            "alpha": alpha,
+            "epsilon": artifacts.epsilon,
+            "final_metrics": artifacts.history[-1],
+            "public_size": loaders.public_size,
+            "private_train_size": loaders.private_train_size,
+        }
+        results.append(summary)
+        print(json.dumps(summary, indent=2))
+
+    if args.output_json is not None:
+        args.output_json.write_text(json.dumps(results, indent=2))
+
+
+if __name__ == "__main__":
+    main()
