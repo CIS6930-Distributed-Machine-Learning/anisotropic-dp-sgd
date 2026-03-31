@@ -1,7 +1,7 @@
 # Anisotropic Noise Injection for DP-SGD
 
 Reference implementation of the proposal in
-`Anisotropic_Noise_Injection_for_Improving_Utility_in_Differentially_Private_SGD_Proposal.pdf`.
+`anisotropic_dp_sgd.pdf`.
 
 This repo now includes:
 
