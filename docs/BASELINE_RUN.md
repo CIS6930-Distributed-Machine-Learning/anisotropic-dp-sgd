@@ -1,18 +1,16 @@
-# Baseline Run
+# Baseline Utility Run
 
-This file is for the person running the isotropic DP-SGD baseline.
-
-Use the exact commands below so the baseline is directly comparable to the
-anisotropic run in `docs/ANISOTROPIC_RUN.md`.
+This file is for the person running the isotropic DP-SGD baseline when the goal
+is practical utility rather than reproducing the original low-batch comparison.
 
 ## Goal
 
-Run CIFAR-10 training with:
+Run a stronger CIFAR-10 isotropic baseline with:
 
-- isotropic noise only
-- the same train/public split as the anisotropic run
-- the same seed
-- the same optimizer and privacy hyperparameters
+- the same utility-oriented model and optimizer setup as the anisotropic run,
+- a much larger logical batch size to improve signal-to-noise ratio,
+- the same public-data split and public pretraining schedule,
+- isotropic noise only.
 
 ## One-time setup
 
@@ -28,7 +26,7 @@ mkdir -p results
 The dataset is expected at `data/`. Do not use `--download` unless the dataset
 is missing.
 
-## Exact run command
+## Recommended run command
 
 Use `cpu` if you do not have an accelerator. If you are on Apple Silicon, you
 can replace `cpu` with `mps`.
@@ -38,12 +36,12 @@ source .venv/bin/activate
 PYTHONPATH=. python experiments/train_cifar.py \
   --dataset cifar10 \
   --data-root data \
-  --model resnet18 \
-  --epochs 5 \
-  --batch-size 16 \
-  --eval-batch-size 128 \
-  --physical-batch-size 4 \
-  --learning-rate 0.05 \
+  --model small_cnn \
+  --epochs 10 \
+  --batch-size 512 \
+  --eval-batch-size 256 \
+  --physical-batch-size 16 \
+  --learning-rate 0.5 \
   --weight-decay 0.0 \
   --momentum 0.9 \
   --max-grad-norm 1.0 \
@@ -53,26 +51,39 @@ PYTHONPATH=. python experiments/train_cifar.py \
   --public-fraction 0.1 \
   --public-subspace-rank 0 \
   --public-subspace-batches 0 \
-  --public-pretrain-epochs 0 \
+  --public-subspace-center centered \
+  --public-pretrain-epochs 5 \
+  --public-pretrain-learning-rate 0.05 \
   --seed 0 \
   --device cpu \
   --num-workers 0 \
-  --output-json results/baseline_cifar10_resnet18.json
+  --output-json results/baseline_cifar10_smallcnn_utility.json
 ```
+
+## Why this is the right baseline
+
+- `small_cnn` and `batch-size 512` match the utility-oriented anisotropic run,
+  so the comparison is no longer dominated by the original tiny-batch,
+  high-noise regime.
+- `public-pretrain-epochs 5` matches the anisotropic run so both models get the
+  same non-private warm start.
+- `--alphas 0.0` keeps the noise isotropic.
+- `--public-subspace-rank 0` and `--public-subspace-batches 0` disable the
+  anisotropic subspace mechanism entirely.
 
 ## What to send back
 
 After the run finishes, share:
 
-- `results/baseline_cifar10_resnet18.json`
+- `results/baseline_cifar10_smallcnn_utility.json`
 - the terminal output showing final `epsilon`, `test_accuracy`, and `test_loss`
 
 ## Important note
 
-Keep all settings exactly the same as the anisotropic run except for:
+If you want a fair isotropic-vs-anisotropic utility comparison, keep everything
+the same between this file and [ANISOTROPIC_RUN.md](/Users/jatin.salve/Desktop/FL/code/anisotropic-dp-sgd/docs/ANISOTROPIC_RUN.md) except:
 
-- `--alphas 0.0`
-- `--public-subspace-rank 0`
-- `--public-subspace-batches 0`
-
-This keeps the comparison clean.
+- `--alphas`
+- `--public-subspace-rank`
+- `--public-subspace-batches`
+- `--public-subspace-center`

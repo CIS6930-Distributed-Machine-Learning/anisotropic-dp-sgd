@@ -3,7 +3,12 @@ from torch.utils.data import DataLoader
 from torchvision.datasets import FakeData
 from torchvision.transforms import ToTensor
 
-from anisotropic_dp_sgd import DPClassifierConfig, SmallCIFARCNN, train_private_classifier
+from anisotropic_dp_sgd import (
+    DPClassifierConfig,
+    SmallCIFARCNN,
+    estimate_public_parameter_subspaces,
+    train_private_classifier,
+)
 
 
 def make_loader(size: int, batch_size: int) -> DataLoader:
@@ -46,3 +51,19 @@ def test_private_classifier_smoke_run() -> None:
     assert len(artifacts.history) == 1
     assert artifacts.epsilon > 0.0
     assert "features.0.weight" in artifacts.public_subspaces
+
+
+def test_public_subspace_rank_is_limited_by_centered_snapshot_count() -> None:
+    model = SmallCIFARCNN(num_classes=10)
+    public_loader = make_loader(size=8, batch_size=4)
+
+    public_subspaces = estimate_public_parameter_subspaces(
+        model,
+        public_loader,
+        rank=2,
+        max_batches=2,
+        device=torch.device("cpu"),
+    )
+
+    for basis in public_subspaces.values():
+        assert basis.shape[1] <= 1

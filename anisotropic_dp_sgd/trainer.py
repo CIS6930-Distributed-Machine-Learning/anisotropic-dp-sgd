@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import math
+import warnings
 from collections import OrderedDict
 from dataclasses import dataclass
 
@@ -32,6 +33,8 @@ class DPClassifierConfig:
     momentum: float = 0.0
     public_pretrain_epochs: int = 0
     public_pretrain_learning_rate: float | None = None
+    public_pretrain_max_batches: int | None = None
+    public_subspace_center: bool = True
     max_train_steps: int | None = None
     max_eval_batches: int | None = None
 
@@ -52,6 +55,8 @@ class DPClassifierConfig:
             raise ValueError("public_subspace_batches must be non-negative")
         if self.physical_batch_size <= 0:
             raise ValueError("physical_batch_size must be positive")
+        if self.public_pretrain_max_batches is not None and self.public_pretrain_max_batches <= 0:
+            raise ValueError("public_pretrain_max_batches must be positive when provided")
 
 
 @dataclass
@@ -134,6 +139,19 @@ def _sample_anisotropic_parameter_noise(
     return noise + orthogonal_extra.view_as(parameter)
 
 
+def _informative_subspace_rank(
+    singular_values: torch.Tensor,
+    *,
+    atol: float = 1e-8,
+    rtol: float = 1e-5,
+) -> int:
+    if singular_values.numel() == 0:
+        return 0
+
+    threshold = max(atol, float(singular_values.max().item()) * rtol)
+    return int((singular_values > threshold).sum().item())
+
+
 def estimate_public_parameter_subspaces(
     model: nn.Module,
     public_loader: DataLoader | None,
@@ -141,6 +159,7 @@ def estimate_public_parameter_subspaces(
     rank: int,
     max_batches: int,
     device: torch.device,
+    center: bool = True,
 ) -> dict[str, torch.Tensor]:
     """
     Estimate a low-rank basis per parameter tensor from public batch-average gradients.
@@ -185,19 +204,31 @@ def estimate_public_parameter_subspaces(
     model.zero_grad(set_to_none=True)
     model.train(original_training_mode)
 
+    max_identifiable_rank = max(processed_batches - 1, 0) if center else processed_batches
+    if center and rank > max_identifiable_rank:
+        warnings.warn(
+            "Requested public_subspace_rank exceeds the informative rank supported by the "
+            f"{processed_batches} centered public gradient snapshots. At most "
+            f"{max_identifiable_rank} directions can be estimated reliably, so anisotropic "
+            "noise will be guided by a much smaller public subspace than requested.",
+            stacklevel=2,
+        )
+
     for name, parameter in parameter_items:
         grads = snapshots[name]
         if not grads:
             continue
 
         gradient_matrix = torch.stack(grads, dim=0)
-        gradient_matrix = gradient_matrix - gradient_matrix.mean(dim=0, keepdim=True)
+        if center:
+            gradient_matrix = gradient_matrix - gradient_matrix.mean(dim=0, keepdim=True)
 
-        effective_rank = min(rank, gradient_matrix.shape[0], gradient_matrix.shape[1])
+        _, singular_values, vh = torch.linalg.svd(gradient_matrix, full_matrices=False)
+        informative_rank = _informative_subspace_rank(singular_values)
+        effective_rank = min(rank, informative_rank, gradient_matrix.shape[1])
         if effective_rank == 0:
             continue
 
-        _, _, vh = torch.linalg.svd(gradient_matrix, full_matrices=False)
         subspaces[name] = vh[:effective_rank].T.contiguous()
 
     return subspaces
@@ -291,7 +322,7 @@ def train_private_classifier(
             learning_rate=config.public_pretrain_learning_rate or config.learning_rate,
             device=device,
             weight_decay=config.weight_decay,
-            max_batches=config.public_subspace_batches or None,
+            max_batches=config.public_pretrain_max_batches,
         )
 
     public_subspaces = estimate_public_parameter_subspaces(
@@ -300,6 +331,7 @@ def train_private_classifier(
         rank=config.public_subspace_rank,
         max_batches=config.public_subspace_batches,
         device=device,
+        center=config.public_subspace_center,
     )
 
     optimizer = torch.optim.SGD(

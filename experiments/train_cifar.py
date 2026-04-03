@@ -34,7 +34,14 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--public-fraction", type=float, default=0.0)
     parser.add_argument("--public-subspace-rank", type=int, default=4)
     parser.add_argument("--public-subspace-batches", type=int, default=4)
+    parser.add_argument(
+        "--public-subspace-center",
+        choices=["centered", "uncentered"],
+        default="centered",
+    )
     parser.add_argument("--public-pretrain-epochs", type=int, default=0)
+    parser.add_argument("--public-pretrain-learning-rate", type=float)
+    parser.add_argument("--public-pretrain-max-batches", type=int)
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--device", default="cpu")
     parser.add_argument("--num-workers", type=int, default=0)
@@ -76,6 +83,9 @@ def main() -> None:
             weight_decay=args.weight_decay,
             momentum=args.momentum,
             public_pretrain_epochs=args.public_pretrain_epochs,
+            public_pretrain_learning_rate=args.public_pretrain_learning_rate,
+            public_pretrain_max_batches=args.public_pretrain_max_batches,
+            public_subspace_center=args.public_subspace_center == "centered",
             max_train_steps=args.max_train_steps,
             max_eval_batches=args.max_eval_batches,
         )
