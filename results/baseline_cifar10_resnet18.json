@@ -1,0 +1,16 @@
+[
+  {
+    "alpha": 0.0,
+    "epsilon": 0.5838909962694624,
+    "final_metrics": {
+      "epoch": 5.0,
+      "train_loss": 16.683715363905165,
+      "train_accuracy": 0.11206666666666666,
+      "test_loss": 20.30453695678711,
+      "test_accuracy": 0.1175,
+      "epsilon": 0.5838909962694624
+    },
+    "public_size": 5000,
+    "private_train_size": 45000
+  }
+]
