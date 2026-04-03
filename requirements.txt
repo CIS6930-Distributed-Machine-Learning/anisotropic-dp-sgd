@@ -2,3 +2,4 @@ numpy>=2.0
 torch>=2.11
 torchvision>=0.26
 opacus>=1.5
+tqdm>=4.66.0

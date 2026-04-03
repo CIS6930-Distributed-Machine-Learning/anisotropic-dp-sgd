@@ -9,6 +9,7 @@ import torch.nn.functional as F
 from torch import nn
 from torch.func import functional_call, grad, vmap
 from torch.utils.data import DataLoader
+from tqdm import tqdm
 
 from .privacy import PrivacyConfig, PrivacyTracker
 
@@ -162,7 +163,8 @@ def estimate_public_parameter_subspaces(
     model.train()
 
     processed_batches = 0
-    for inputs, targets in public_loader:
+    pbar = tqdm(public_loader, desc=f"Estimating public subspace for {max_batches} batches" if max_batches else "Estimating public subspace")
+    for inputs, targets in pbar:
         inputs = inputs.to(device)
         targets = targets.to(device)
 
@@ -222,8 +224,9 @@ def pretrain_on_public_data(
     )
     model.train()
 
-    for _ in range(epochs):
-        for batch_index, (inputs, targets) in enumerate(public_loader):
+    for epoch in range(1, epochs + 1):
+        pbar = tqdm(public_loader, desc=f"Public pretrain epoch {epoch}/{epochs}")
+        for batch_index, (inputs, targets) in enumerate(pbar):
             inputs = inputs.to(device)
             targets = targets.to(device)
 
@@ -316,7 +319,8 @@ def train_private_classifier(
         running_correct = 0
         running_examples = 0
 
-        for inputs, targets in train_loader:
+        pbar = tqdm(train_loader, desc=f"Epoch {epoch}/{config.epochs}")
+        for inputs, targets in pbar:
             inputs = inputs.to(device)
             targets = targets.to(device)
             batch_size = targets.size(0)
@@ -363,6 +367,10 @@ def train_private_classifier(
             )
             step_count += 1
 
+            pbar.set_postfix({
+                "loss": f"{running_loss / max(running_examples, 1):.4f}",
+                "acc": f"{running_correct / max(running_examples, 1):.4f}",
+            })
             if config.max_train_steps is not None and step_count >= config.max_train_steps:
                 break
 
