@@ -1,10 +1,14 @@
 from __future__ import annotations
 
+import fnmatch
 import math
+import random
 import warnings
 from collections import OrderedDict
 from dataclasses import dataclass
+from contextlib import contextmanager
 
+import numpy as np
 import torch
 import torch.nn.functional as F
 from torch import nn
@@ -31,10 +35,19 @@ class DPClassifierConfig:
     physical_batch_size: int = 8
     weight_decay: float = 0.0
     momentum: float = 0.0
+    optimizer_type: str = "sgd"
     public_pretrain_epochs: int = 0
     public_pretrain_learning_rate: float | None = None
     public_pretrain_max_batches: int | None = None
     public_subspace_center: bool = True
+    public_subspace_epochs: int = 1
+    public_subspace_use_clipped_gradients: bool = True
+    public_subspace_min_energy: float = 0.0
+    public_subspace_refresh_interval: int = 0
+    anisotropic_parameter_patterns: tuple[str, ...] = ()
+    alpha_decay_epochs: int = 0
+    project_gradient_to_subspace: bool = False
+    clip_split: float = 0.0
     max_train_steps: int | None = None
     max_eval_batches: int | None = None
 
@@ -57,6 +70,18 @@ class DPClassifierConfig:
             raise ValueError("physical_batch_size must be positive")
         if self.public_pretrain_max_batches is not None and self.public_pretrain_max_batches <= 0:
             raise ValueError("public_pretrain_max_batches must be positive when provided")
+        if self.public_subspace_epochs <= 0:
+            raise ValueError("public_subspace_epochs must be positive")
+        if not (0.0 <= self.public_subspace_min_energy <= 1.0):
+            raise ValueError("public_subspace_min_energy must lie in [0, 1]")
+        if self.public_subspace_refresh_interval < 0:
+            raise ValueError("public_subspace_refresh_interval must be non-negative")
+        if self.alpha_decay_epochs < 0:
+            raise ValueError("alpha_decay_epochs must be non-negative")
+        if self.optimizer_type not in ("sgd", "adam"):
+            raise ValueError("optimizer_type must be 'sgd' or 'adam'")
+        if not (0.0 <= self.clip_split < 1.0):
+            raise ValueError("clip_split must be in [0, 1)")
 
 
 @dataclass
@@ -69,6 +94,12 @@ class DPTrainingArtifacts:
 
 def _named_trainable_parameters(model: nn.Module) -> list[tuple[str, nn.Parameter]]:
     return [(name, parameter) for name, parameter in model.named_parameters() if parameter.requires_grad]
+
+
+def _parameter_matches_patterns(name: str, patterns: tuple[str, ...]) -> bool:
+    if not patterns:
+        return True
+    return any(fnmatch.fnmatch(name, pattern) for pattern in patterns)
 
 
 def _extract_functional_state(model: nn.Module) -> tuple[TensorDict, TensorDict]:
@@ -115,6 +146,41 @@ def _compute_clip_factors(per_sample_gradients: TensorDict, max_grad_norm: float
     return torch.clamp(max_grad_norm / norms, max=1.0)
 
 
+def _apply_directional_clipping(
+    clipped: torch.Tensor,
+    basis: torch.Tensor,
+    clip_split: float,
+    max_grad_norm: float,
+) -> torch.Tensor:
+    """
+    Per-sample directional clipping: tighter bound C_s in the signal subspace,
+    looser bound C_o = sqrt(C^2 - C_s^2) in the orthogonal complement.
+
+    This reduces the sensitivity in signal directions from C to C_s, allowing
+    the corresponding noise to be scaled down to sqrt(2)*sigma*C_s/B while the
+    composed RDP equals that of standard DP-SGD at noise multiplier sigma.
+
+    clipped: (chunk_size, *param_shape) — already L2-clipped to max_grad_norm.
+    """
+    chunk_size = clipped.shape[0]
+    flat = clipped.view(chunk_size, -1)                        # (N, d)
+    basis_d = basis.to(device=clipped.device, dtype=clipped.dtype)
+
+    C_s = clip_split * max_grad_norm
+    C_o = math.sqrt(1.0 - clip_split ** 2) * max_grad_norm
+
+    coeffs = flat @ basis_d                                    # (N, r)
+    signal = coeffs @ basis_d.T                                # (N, d)
+    ortho = flat - signal                                      # (N, d)
+
+    norm_s = signal.norm(dim=1, keepdim=True).clamp(min=1e-12)
+    norm_o = ortho.norm(dim=1, keepdim=True).clamp(min=1e-12)
+    scale_s = (C_s / norm_s).clamp(max=1.0)
+    scale_o = (C_o / norm_o).clamp(max=1.0)
+
+    return (scale_s * signal + scale_o * ortho).view_as(clipped)
+
+
 def _sample_anisotropic_parameter_noise(
     parameter: torch.Tensor,
     *,
@@ -123,8 +189,30 @@ def _sample_anisotropic_parameter_noise(
     max_grad_norm: float,
     noise_multiplier: float,
     alpha: float,
+    clip_split: float = 0.0,
 ) -> torch.Tensor:
     base_std = noise_multiplier * max_grad_norm / batch_size
+
+    if clip_split > 0.0 and basis is not None and basis.numel() > 0:
+        # Directional clipping noise: each subspace uses sqrt(2)*sigma noise multiplier
+        # so the RDP composition equals standard DP-SGD at noise_multiplier sigma.
+        C_s = clip_split * max_grad_norm
+        C_o = math.sqrt(1.0 - clip_split ** 2) * max_grad_norm
+        std_s = math.sqrt(2.0) * noise_multiplier * C_s / batch_size
+        std_o = math.sqrt(2.0) * noise_multiplier * C_o / batch_size
+
+        basis_d = basis.to(device=parameter.device, dtype=parameter.dtype)
+        d = parameter.numel()
+
+        z_signal = torch.randn(basis_d.shape[1], device=parameter.device, dtype=parameter.dtype)
+        noise_signal = (basis_d @ (z_signal * std_s)).view_as(parameter)
+
+        z_ortho = torch.randn(d, device=parameter.device, dtype=parameter.dtype)
+        proj = basis_d @ (basis_d.T @ z_ortho)
+        noise_ortho = ((z_ortho - proj) * std_o).view_as(parameter)
+
+        return noise_signal + noise_ortho
+
     noise = torch.randn_like(parameter) * base_std
 
     if alpha == 0.0 or basis is None or basis.numel() == 0:
@@ -137,6 +225,55 @@ def _sample_anisotropic_parameter_noise(
     projected = basis_device @ (basis_device.T @ flat_extra)
     orthogonal_extra = flat_extra - projected
     return noise + orthogonal_extra.view_as(parameter)
+
+
+def _compute_clipped_average_gradients(
+    model: nn.Module,
+    inputs: torch.Tensor,
+    targets: torch.Tensor,
+    *,
+    max_grad_norm: float,
+    physical_batch_size: int,
+    subspaces: dict[str, torch.Tensor] | None = None,
+    clip_split: float = 0.0,
+    anisotropic_parameter_patterns: tuple[str, ...] = (),
+) -> TensorDict:
+    parameter_items = _named_trainable_parameters(model)
+    batch_size = targets.size(0)
+    device = inputs.device
+    clipped_sums = OrderedDict(
+        (name, torch.zeros_like(parameter, device=device))
+        for name, parameter in parameter_items
+    )
+
+    for start in range(0, batch_size, physical_batch_size):
+        end = min(start + physical_batch_size, batch_size)
+        chunk_inputs = inputs[start:end]
+        chunk_targets = targets[start:end]
+        grad_samples = compute_per_sample_gradients(model, chunk_inputs, chunk_targets)
+        clip_factors = _compute_clip_factors(grad_samples, max_grad_norm)
+
+        for name, gradient in grad_samples.items():
+            view_shape = (gradient.shape[0],) + (1,) * (gradient.ndim - 1)
+            clipped = gradient * clip_factors.view(view_shape)
+
+            if (
+                clip_split > 0.0
+                and subspaces is not None
+                and _parameter_matches_patterns(name, anisotropic_parameter_patterns)
+            ):
+                basis = subspaces.get(name)
+                if basis is not None and basis.numel() > 0:
+                    clipped = _apply_directional_clipping(
+                        clipped, basis, clip_split, max_grad_norm
+                    )
+
+            clipped_sums[name] += clipped.sum(dim=0)
+
+    return OrderedDict(
+        (name, clipped_sums[name] / batch_size)
+        for name, _ in parameter_items
+    )
 
 
 def _informative_subspace_rank(
@@ -152,6 +289,43 @@ def _informative_subspace_rank(
     return int((singular_values > threshold).sum().item())
 
 
+def _explained_energy_ratio(singular_values: torch.Tensor, rank: int) -> float:
+    if singular_values.numel() == 0 or rank <= 0:
+        return 0.0
+
+    squared = singular_values.pow(2)
+    total_energy = float(squared.sum().item())
+    if total_energy <= 0.0:
+        return 0.0
+    return float(squared[:rank].sum().item() / total_energy)
+
+
+def _resolve_epoch_alpha(
+    *,
+    base_alpha: float,
+    epoch: int,
+    decay_epochs: int,
+) -> float:
+    if base_alpha == 0.0 or decay_epochs == 0:
+        return base_alpha
+
+    decay_progress = min(max(epoch - 1, 0) / decay_epochs, 1.0)
+    return base_alpha * (1.0 - decay_progress)
+
+
+@contextmanager
+def _preserve_rng_state() -> None:
+    python_state = random.getstate()
+    numpy_state = np.random.get_state()
+    torch_state = torch.random.get_rng_state()
+    try:
+        yield
+    finally:
+        random.setstate(python_state)
+        np.random.set_state(numpy_state)
+        torch.random.set_rng_state(torch_state)
+
+
 def estimate_public_parameter_subspaces(
     model: nn.Module,
     public_loader: DataLoader | None,
@@ -160,6 +334,12 @@ def estimate_public_parameter_subspaces(
     max_batches: int,
     device: torch.device,
     center: bool = True,
+    epochs: int = 1,
+    use_clipped_gradients: bool = True,
+    max_grad_norm: float = 1.0,
+    physical_batch_size: int = 8,
+    min_energy: float = 0.0,
+    anisotropic_parameter_patterns: tuple[str, ...] = (),
 ) -> dict[str, torch.Tensor]:
     """
     Estimate a low-rank basis per parameter tensor from public batch-average gradients.
@@ -182,24 +362,48 @@ def estimate_public_parameter_subspaces(
     model.train()
 
     processed_batches = 0
-    pbar = tqdm(public_loader, desc=f"Estimating public subspace for {max_batches} batches" if max_batches else "Estimating public subspace")
-    for inputs, targets in pbar:
-        inputs = inputs.to(device)
-        targets = targets.to(device)
+    total_batches = min(max_batches, len(public_loader) * epochs)
+    pbar = tqdm(
+        total=total_batches,
+        desc=f"Estimating public subspace for {total_batches} batches",
+    )
+    for _ in range(epochs):
+        for inputs, targets in public_loader:
+            inputs = inputs.to(device)
+            targets = targets.to(device)
 
-        model.zero_grad(set_to_none=True)
-        logits = model(inputs)
-        loss = F.cross_entropy(logits, targets, reduction="mean")
-        loss.backward()
+            if use_clipped_gradients:
+                average_gradients = _compute_clipped_average_gradients(
+                    model,
+                    inputs,
+                    targets,
+                    max_grad_norm=max_grad_norm,
+                    physical_batch_size=physical_batch_size,
+                )
+                for name, gradient in average_gradients.items():
+                    if not _parameter_matches_patterns(name, anisotropic_parameter_patterns):
+                        continue
+                    snapshots[name].append(gradient.detach().flatten().cpu())
+            else:
+                model.zero_grad(set_to_none=True)
+                logits = model(inputs)
+                loss = F.cross_entropy(logits, targets, reduction="mean")
+                loss.backward()
 
-        for name, parameter in parameter_items:
-            if parameter.grad is None:
-                continue
-            snapshots[name].append(parameter.grad.detach().flatten().cpu())
+                for name, parameter in parameter_items:
+                    if not _parameter_matches_patterns(name, anisotropic_parameter_patterns):
+                        continue
+                    if parameter.grad is None:
+                        continue
+                    snapshots[name].append(parameter.grad.detach().flatten().cpu())
 
-        processed_batches += 1
+            processed_batches += 1
+            pbar.update(1)
+            if processed_batches >= max_batches:
+                break
         if processed_batches >= max_batches:
             break
+    pbar.close()
 
     model.zero_grad(set_to_none=True)
     model.train(original_training_mode)
@@ -225,8 +429,10 @@ def estimate_public_parameter_subspaces(
 
         _, singular_values, vh = torch.linalg.svd(gradient_matrix, full_matrices=False)
         informative_rank = _informative_subspace_rank(singular_values)
-        effective_rank = min(rank, informative_rank, gradient_matrix.shape[1])
+        effective_rank = min(rank, informative_rank, max_identifiable_rank, gradient_matrix.shape[1])
         if effective_rank == 0:
+            continue
+        if _explained_energy_ratio(singular_values, effective_rank) < min_energy:
             continue
 
         subspaces[name] = vh[:effective_rank].T.contiguous()
@@ -311,6 +517,7 @@ def train_private_classifier(
     config: DPClassifierConfig,
     device: torch.device,
     public_loader: DataLoader | None = None,
+    public_subspace_loader: DataLoader | None = None,
 ) -> DPTrainingArtifacts:
     model = model.to(device)
 
@@ -325,27 +532,58 @@ def train_private_classifier(
             max_batches=config.public_pretrain_max_batches,
         )
 
-    public_subspaces = estimate_public_parameter_subspaces(
-        model,
-        public_loader,
-        rank=config.public_subspace_rank,
-        max_batches=config.public_subspace_batches,
-        device=device,
-        center=config.public_subspace_center,
-    )
+    def refresh_public_subspaces() -> dict[str, torch.Tensor]:
+        with _preserve_rng_state():
+            return estimate_public_parameter_subspaces(
+                model,
+                public_subspace_loader or public_loader,
+                rank=config.public_subspace_rank,
+                max_batches=config.public_subspace_batches,
+                device=device,
+                center=config.public_subspace_center,
+                epochs=config.public_subspace_epochs,
+                use_clipped_gradients=config.public_subspace_use_clipped_gradients,
+                max_grad_norm=config.max_grad_norm,
+                physical_batch_size=config.physical_batch_size,
+                min_energy=config.public_subspace_min_energy,
+                anisotropic_parameter_patterns=config.anisotropic_parameter_patterns,
+            )
 
-    optimizer = torch.optim.SGD(
-        model.parameters(),
-        lr=config.learning_rate,
-        weight_decay=config.weight_decay,
-        momentum=config.momentum,
-    )
+    public_subspaces = refresh_public_subspaces()
+
+    if config.optimizer_type == "adam":
+        optimizer = torch.optim.Adam(
+            model.parameters(),
+            lr=config.learning_rate,
+            weight_decay=config.weight_decay,
+        )
+    else:
+        optimizer = torch.optim.SGD(
+            model.parameters(),
+            lr=config.learning_rate,
+            weight_decay=config.weight_decay,
+            momentum=config.momentum,
+        )
     privacy = PrivacyTracker(PrivacyConfig(delta=config.delta))
     parameter_items = _named_trainable_parameters(model)
 
     history: list[dict[str, float]] = []
     step_count = 0
     for epoch in range(1, config.epochs + 1):
+        epoch_alpha = _resolve_epoch_alpha(
+            base_alpha=config.alpha,
+            epoch=epoch,
+            decay_epochs=config.alpha_decay_epochs,
+        )
+        subspace_active = epoch_alpha > 0.0 or config.clip_split > 0.0 or config.project_gradient_to_subspace
+        if (
+            epoch > 1
+            and subspace_active
+            and config.public_subspace_refresh_interval > 0
+            and (epoch - 1) % config.public_subspace_refresh_interval == 0
+        ):
+            public_subspaces = refresh_public_subspaces()
+
         model.train()
         running_loss = 0.0
         running_correct = 0
@@ -364,33 +602,47 @@ def train_private_classifier(
             running_examples += batch_size
 
             optimizer.zero_grad(set_to_none=True)
-            clipped_sums = {
-                name: torch.zeros_like(parameter, device=device)
-                for name, parameter in parameter_items
-            }
-
-            for start in range(0, batch_size, config.physical_batch_size):
-                end = min(start + config.physical_batch_size, batch_size)
-                chunk_inputs = inputs[start:end]
-                chunk_targets = targets[start:end]
-                grad_samples = compute_per_sample_gradients(model, chunk_inputs, chunk_targets)
-                clip_factors = _compute_clip_factors(grad_samples, config.max_grad_norm)
-
-                for name, gradient in grad_samples.items():
-                    view_shape = (gradient.shape[0],) + (1,) * (gradient.ndim - 1)
-                    clipped_sums[name] += (gradient * clip_factors.view(view_shape)).sum(dim=0)
-
+            average_gradients = _compute_clipped_average_gradients(
+                model,
+                inputs,
+                targets,
+                max_grad_norm=config.max_grad_norm,
+                physical_batch_size=config.physical_batch_size,
+                subspaces=public_subspaces if config.clip_split > 0.0 else None,
+                clip_split=config.clip_split,
+                anisotropic_parameter_patterns=config.anisotropic_parameter_patterns,
+            )
             for name, parameter in parameter_items:
-                average_gradient = clipped_sums[name] / batch_size
+                average_gradient = average_gradients[name]
+                basis = None
+                if _parameter_matches_patterns(name, config.anisotropic_parameter_patterns):
+                    basis = public_subspaces.get(name)
+
+                # When projecting to the subspace, alpha adds noise only in
+                # orthogonal directions which are then discarded — skip it.
+                will_project = (
+                    config.project_gradient_to_subspace
+                    and basis is not None
+                    and basis.numel() > 0
+                )
+                noise_alpha = 0.0 if will_project else epoch_alpha
+
                 noise = _sample_anisotropic_parameter_noise(
                     parameter,
-                    basis=public_subspaces.get(name),
+                    basis=basis,
                     batch_size=batch_size,
                     max_grad_norm=config.max_grad_norm,
                     noise_multiplier=config.noise_multiplier,
-                    alpha=config.alpha,
+                    alpha=noise_alpha,
+                    clip_split=config.clip_split,
                 )
-                parameter.grad = average_gradient + noise
+                noisy_grad = average_gradient + noise
+                if will_project:
+                    basis_d = basis.to(device=parameter.device, dtype=parameter.dtype)
+                    flat = noisy_grad.flatten()
+                    flat = basis_d @ (basis_d.T @ flat)
+                    noisy_grad = flat.view_as(noisy_grad)
+                parameter.grad = noisy_grad
 
             optimizer.step()
             privacy.step(
@@ -424,6 +676,7 @@ def train_private_classifier(
                 "test_loss": test_metrics["loss"],
                 "test_accuracy": test_metrics["accuracy"],
                 "epsilon": privacy.epsilon(),
+                "effective_alpha": epoch_alpha,
             }
         )
 

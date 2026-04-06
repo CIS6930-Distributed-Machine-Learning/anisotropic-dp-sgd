@@ -34,8 +34,32 @@ def _group_norm(num_channels: int) -> nn.GroupNorm:
     return nn.GroupNorm(num_groups=num_groups, num_channels=num_channels)
 
 
-def build_cifar_model(model_name: str, num_classes: int) -> nn.Module:
-    """Build a CIFAR-friendly model with normalization compatible with DP training."""
+def _replace_batchnorm_with_groupnorm(module: nn.Module) -> None:
+    """Recursively replace all BatchNorm layers with GroupNorm in-place."""
+    for name, child in list(module.named_children()):
+        if isinstance(child, (nn.BatchNorm1d, nn.BatchNorm2d, nn.BatchNorm3d)):
+            setattr(module, name, _group_norm(child.num_features))
+        else:
+            _replace_batchnorm_with_groupnorm(child)
+
+
+def build_cifar_model(
+    model_name: str,
+    num_classes: int,
+    pretrained: bool = False,
+    freeze_backbone: bool = False,
+) -> nn.Module:
+    """Build a CIFAR-friendly model with normalization compatible with DP training.
+
+    When pretrained=True, loads ImageNet weights for resnet18/resnet34, replaces
+    BatchNorm with GroupNorm (required for per-sample gradients), swaps the
+    classifier head for num_classes outputs, and adapts the stem for 32x32 inputs.
+
+    When freeze_backbone=True, all parameters except the final fc layer are frozen.
+    Only the fc layer (d = in_features * num_classes) then participates in DP
+    training, and its gradient has rank <= num_classes by construction — ideal for
+    the anisotropic directional-clipping mechanism.
+    """
 
     model_name = model_name.lower()
     if model_name == "small_cnn":
@@ -45,20 +69,29 @@ def build_cifar_model(model_name: str, num_classes: int) -> nn.Module:
         raise ValueError(f"unsupported model '{model_name}'")
 
     constructor = resnet18 if model_name == "resnet18" else resnet34
-    model = constructor(
-        weights=None,
-        num_classes=num_classes,
-        norm_layer=_group_norm,
-    )
+
+    if pretrained:
+        weights = "IMAGENET1K_V1"
+        model = constructor(weights=weights)
+        # Swap classifier for target number of classes.
+        model.fc = nn.Linear(model.fc.in_features, num_classes)
+        # BatchNorm is incompatible with per-sample gradients; replace with GroupNorm.
+        # Conv weights are preserved; only the BN scale/bias are re-initialised.
+        _replace_batchnorm_with_groupnorm(model)
+    else:
+        model = constructor(
+            weights=None,
+            num_classes=num_classes,
+            norm_layer=_group_norm,
+        )
 
     # CIFAR images are 32x32, so use a smaller stem than ImageNet's default.
-    model.conv1 = nn.Conv2d(
-        3,
-        64,
-        kernel_size=3,
-        stride=1,
-        padding=1,
-        bias=False,
-    )
+    model.conv1 = nn.Conv2d(3, 64, kernel_size=3, stride=1, padding=1, bias=False)
     model.maxpool = nn.Identity()
+
+    if freeze_backbone:
+        for name, param in model.named_parameters():
+            if not name.startswith("fc."):
+                param.requires_grad = False
+
     return model

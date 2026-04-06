@@ -20,13 +20,17 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--data-root", default="./data")
     parser.add_argument("--download", action="store_true")
     parser.add_argument("--model", default="resnet18", choices=["small_cnn", "resnet18", "resnet34"])
+    parser.add_argument("--pretrained", action="store_true", default=False)
+    parser.add_argument("--freeze-backbone", action="store_true", default=False)
     parser.add_argument("--epochs", type=int, default=5)
     parser.add_argument("--batch-size", type=int, default=32)
+    parser.add_argument("--public-subspace-batch-size", type=int)
     parser.add_argument("--eval-batch-size", type=int, default=128)
     parser.add_argument("--physical-batch-size", type=int, default=8)
     parser.add_argument("--learning-rate", type=float, default=0.05)
     parser.add_argument("--weight-decay", type=float, default=0.0)
     parser.add_argument("--momentum", type=float, default=0.9)
+    parser.add_argument("--optimizer", default="sgd", choices=["sgd", "adam"])
     parser.add_argument("--max-grad-norm", type=float, default=1.0)
     parser.add_argument("--noise-multiplier", type=float, default=1.0)
     parser.add_argument("--delta", type=float, default=1e-5)
@@ -39,6 +43,18 @@ def parse_args() -> argparse.Namespace:
         choices=["centered", "uncentered"],
         default="centered",
     )
+    parser.add_argument("--public-subspace-epochs", type=int, default=1)
+    parser.add_argument("--public-subspace-refresh-interval", type=int, default=0)
+    parser.add_argument(
+        "--public-subspace-gradient-source",
+        choices=["clipped", "raw"],
+        default="clipped",
+    )
+    parser.add_argument("--public-subspace-min-energy", type=float, default=0.0)
+    parser.add_argument("--anisotropic-parameter-patterns", nargs="*", default=[])
+    parser.add_argument("--alpha-decay-epochs", type=int, default=0)
+    parser.add_argument("--project-gradient-to-subspace", action="store_true", default=False)
+    parser.add_argument("--clip-split", type=float, default=0.0)
     parser.add_argument("--public-pretrain-epochs", type=int, default=0)
     parser.add_argument("--public-pretrain-learning-rate", type=float)
     parser.add_argument("--public-pretrain-max-batches", type=int)
@@ -60,6 +76,7 @@ def main() -> None:
         args.dataset,
         data_root=args.data_root,
         batch_size=args.batch_size,
+        public_subspace_batch_size=args.public_subspace_batch_size,
         eval_batch_size=args.eval_batch_size,
         public_fraction=args.public_fraction,
         num_workers=args.num_workers,
@@ -69,7 +86,12 @@ def main() -> None:
 
     results: list[dict[str, object]] = []
     for alpha in args.alphas:
-        model = build_cifar_model(args.model, num_classes=loaders.num_classes)
+        model = build_cifar_model(
+            args.model,
+            num_classes=loaders.num_classes,
+            pretrained=args.pretrained,
+            freeze_backbone=args.freeze_backbone,
+        )
         config = DPClassifierConfig(
             epochs=args.epochs,
             learning_rate=args.learning_rate,
@@ -82,10 +104,19 @@ def main() -> None:
             physical_batch_size=args.physical_batch_size,
             weight_decay=args.weight_decay,
             momentum=args.momentum,
+            optimizer_type=args.optimizer,
             public_pretrain_epochs=args.public_pretrain_epochs,
             public_pretrain_learning_rate=args.public_pretrain_learning_rate,
             public_pretrain_max_batches=args.public_pretrain_max_batches,
             public_subspace_center=args.public_subspace_center == "centered",
+            public_subspace_epochs=args.public_subspace_epochs,
+            public_subspace_refresh_interval=args.public_subspace_refresh_interval,
+            public_subspace_use_clipped_gradients=args.public_subspace_gradient_source == "clipped",
+            public_subspace_min_energy=args.public_subspace_min_energy,
+            anisotropic_parameter_patterns=tuple(args.anisotropic_parameter_patterns),
+            alpha_decay_epochs=args.alpha_decay_epochs,
+            project_gradient_to_subspace=args.project_gradient_to_subspace,
+            clip_split=args.clip_split,
             max_train_steps=args.max_train_steps,
             max_eval_batches=args.max_eval_batches,
         )
@@ -96,9 +127,11 @@ def main() -> None:
             config=config,
             device=device,
             public_loader=loaders.public_loader,
+            public_subspace_loader=loaders.public_subspace_loader,
         )
 
         summary = {
+            "seed": args.seed,
             "alpha": alpha,
             "epsilon": artifacts.epsilon,
             "final_metrics": artifacts.history[-1],

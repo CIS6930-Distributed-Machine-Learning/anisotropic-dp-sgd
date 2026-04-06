@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import torch
-from torch.utils.data import DataLoader, random_split
+from torch.utils.data import DataLoader, Subset, random_split
 from torchvision import datasets, transforms
 
 
@@ -13,6 +13,7 @@ class CIFARLoaders:
     train_loader: DataLoader
     test_loader: DataLoader
     public_loader: DataLoader | None
+    public_subspace_loader: DataLoader | None
     private_train_size: int
     public_size: int
     num_classes: int
@@ -23,6 +24,7 @@ def build_cifar_loaders(
     *,
     data_root: str | Path,
     batch_size: int,
+    public_subspace_batch_size: int | None = None,
     eval_batch_size: int | None = None,
     public_fraction: float = 0.0,
     num_workers: int = 0,
@@ -40,6 +42,7 @@ def build_cifar_loaders(
     dataset_cls = datasets.CIFAR10 if dataset_name == "cifar10" else datasets.CIFAR100
     num_classes = 10 if dataset_name == "cifar10" else 100
     eval_batch_size = eval_batch_size or batch_size
+    public_subspace_batch_size = public_subspace_batch_size or batch_size
     generator = torch.Generator().manual_seed(seed)
 
     train_transform = transforms.Compose(
@@ -54,6 +57,12 @@ def build_cifar_loaders(
         root=str(data_root),
         train=True,
         transform=train_transform,
+        download=download,
+    )
+    public_eval_dataset = dataset_cls(
+        root=str(data_root),
+        train=True,
+        transform=eval_transform,
         download=download,
     )
     test_dataset = dataset_cls(
@@ -71,9 +80,11 @@ def build_cifar_loaders(
             [private_train_size, public_size],
             generator=generator,
         )
+        public_subspace_dataset = Subset(public_eval_dataset, public_dataset.indices)
     else:
         private_dataset = train_dataset
         public_dataset = None
+        public_subspace_dataset = None
 
     train_loader = DataLoader(
         private_dataset,
@@ -88,11 +99,20 @@ def build_cifar_loaders(
         num_workers=num_workers,
     )
     public_loader = None
+    public_subspace_loader = None
     if public_dataset is not None:
+        public_subspace_generator = torch.Generator().manual_seed(seed + 1)
         public_loader = DataLoader(
             public_dataset,
             batch_size=batch_size,
             shuffle=False,
+            num_workers=num_workers,
+        )
+        public_subspace_loader = DataLoader(
+            public_subspace_dataset,
+            batch_size=public_subspace_batch_size,
+            shuffle=True,
+            generator=public_subspace_generator,
             num_workers=num_workers,
         )
 
@@ -100,6 +120,7 @@ def build_cifar_loaders(
         train_loader=train_loader,
         test_loader=test_loader,
         public_loader=public_loader,
+        public_subspace_loader=public_subspace_loader,
         private_train_size=private_train_size,
         public_size=public_size,
         num_classes=num_classes,

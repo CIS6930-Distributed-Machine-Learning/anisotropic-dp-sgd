@@ -78,12 +78,53 @@ After the run finishes, share:
 - `results/baseline_cifar10_smallcnn_utility.json`
 - the terminal output showing final `epsilon`, `test_accuracy`, and `test_loss`
 
+## Multi-Seed Baseline Sweep
+
+When you want the baseline side of a defensible comparison, run:
+
+```bash
+source .venv/bin/activate
+for seed in 0 1 2 3 4; do
+  PYTHONPATH=. python experiments/train_cifar.py \
+    --dataset cifar10 \
+    --data-root data \
+    --model small_cnn \
+    --epochs 10 \
+    --batch-size 512 \
+    --eval-batch-size 256 \
+    --physical-batch-size 16 \
+    --learning-rate 0.5 \
+    --weight-decay 0.0 \
+    --momentum 0.9 \
+    --max-grad-norm 1.0 \
+    --noise-multiplier 1.0 \
+    --delta 1e-5 \
+    --alphas 0.0 \
+    --public-fraction 0.1 \
+    --public-subspace-rank 0 \
+    --public-subspace-batches 0 \
+    --public-subspace-center centered \
+    --public-pretrain-epochs 5 \
+    --public-pretrain-learning-rate 0.05 \
+    --seed "${seed}" \
+    --device cpu \
+    --num-workers 0 \
+    --output-json "results/baseline_cifar10_smallcnn_utility_seed${seed}.json"
+done
+```
+
 ## Important note
 
 If you want a fair isotropic-vs-anisotropic utility comparison, keep everything
-the same between this file and [ANISOTROPIC_RUN.md](/Users/jatin.salve/Desktop/FL/code/anisotropic-dp-sgd/docs/ANISOTROPIC_RUN.md) except:
+the same between this file and
+[ANISOTROPIC_RUN.md](/Users/jatin.salve/Desktop/FL/code/anisotropic-dp-sgd/docs/ANISOTROPIC_RUN.md)
+for the shared settings:
 
-- `--alphas`
-- `--public-subspace-rank`
-- `--public-subspace-batches`
-- `--public-subspace-center`
+- model and optimizer settings,
+- public split and public pretraining,
+- privacy budget,
+- number of epochs,
+- evaluation setup.
+
+Then treat the anisotropic-only controls in the other file as the thing under
+test.
