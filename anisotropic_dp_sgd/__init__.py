@@ -12,7 +12,7 @@ from .mechanism import (
     clip_per_example_gradients,
     noisy_average_gradient,
 )
-from .models import SmallCIFARCNN, build_cifar_model
+from .models import SmallCIFARCNN, SmallCIFARCNNGroupNorm, build_cifar_model
 from .privacy import PrivacyConfig, PrivacyTracker
 from .subspace import PublicSubspace, estimate_public_subspace
 from .trainer import (
@@ -33,6 +33,7 @@ __all__ = [
     "PrivacyTracker",
     "PublicSubspace",
     "SmallCIFARCNN",
+    "SmallCIFARCNNGroupNorm",
     "TrainingResult",
     "build_cifar_loaders",
     "build_cifar_model",

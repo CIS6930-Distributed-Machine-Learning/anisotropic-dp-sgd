@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from collections import OrderedDict
+
 import torch
 from torch import nn
 from torchvision.models import resnet18, resnet34
@@ -19,6 +21,35 @@ class SmallCIFARCNN(nn.Module):
             nn.Conv2d(64, 128, kernel_size=3, padding=1),
             nn.ReLU(inplace=True),
             nn.AdaptiveAvgPool2d((1, 1)),
+        )
+        self.classifier = nn.Linear(128, num_classes)
+
+    def forward(self, inputs: torch.Tensor) -> torch.Tensor:
+        activations = self.features(inputs)
+        return self.classifier(torch.flatten(activations, 1))
+
+
+class SmallCIFARCNNGroupNorm(nn.Module):
+    """A compact CNN with GroupNorm for more DP-stable optimization."""
+
+    def __init__(self, num_classes: int) -> None:
+        super().__init__()
+        self.features = nn.Sequential(
+            OrderedDict(
+                [
+                    ("conv1", nn.Conv2d(3, 32, kernel_size=3, padding=1, bias=False)),
+                    ("gn1", _group_norm(32)),
+                    ("relu1", nn.ReLU(inplace=True)),
+                    ("conv2", nn.Conv2d(32, 64, kernel_size=3, padding=1, bias=False)),
+                    ("gn2", _group_norm(64)),
+                    ("relu2", nn.ReLU(inplace=True)),
+                    ("pool", nn.MaxPool2d(kernel_size=2)),
+                    ("conv3", nn.Conv2d(64, 128, kernel_size=3, padding=1, bias=False)),
+                    ("gn3", _group_norm(128)),
+                    ("relu3", nn.ReLU(inplace=True)),
+                    ("avgpool", nn.AdaptiveAvgPool2d((1, 1))),
+                ]
+            )
         )
         self.classifier = nn.Linear(128, num_classes)
 
@@ -64,6 +95,8 @@ def build_cifar_model(
     model_name = model_name.lower()
     if model_name == "small_cnn":
         return SmallCIFARCNN(num_classes=num_classes)
+    if model_name == "small_cnn_gn":
+        return SmallCIFARCNNGroupNorm(num_classes=num_classes)
 
     if model_name not in {"resnet18", "resnet34"}:
         raise ValueError(f"unsupported model '{model_name}'")

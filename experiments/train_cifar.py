@@ -19,7 +19,11 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--dataset", default="cifar10", choices=["cifar10", "cifar100"])
     parser.add_argument("--data-root", default="./data")
     parser.add_argument("--download", action="store_true")
-    parser.add_argument("--model", default="resnet18", choices=["small_cnn", "resnet18", "resnet34"])
+    parser.add_argument(
+        "--model",
+        default="resnet18",
+        choices=["small_cnn", "small_cnn_gn", "resnet18", "resnet34"],
+    )
     parser.add_argument("--pretrained", action="store_true", default=False)
     parser.add_argument("--freeze-backbone", action="store_true", default=False)
     parser.add_argument("--epochs", type=int, default=5)
