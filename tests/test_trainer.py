@@ -1,4 +1,5 @@
 import torch
+import pytest
 from torch.utils.data import DataLoader
 from torchvision.datasets import FakeData
 from torchvision.transforms import ToTensor
@@ -225,3 +226,34 @@ def test_train_private_classifier_refreshes_public_subspaces(monkeypatch) -> Non
     )
 
     assert call_count["estimate"] == 3
+
+
+def test_train_private_classifier_warns_for_projection_alpha_and_raw_subspace_mismatch() -> None:
+    model = SmallCIFARCNN(num_classes=10)
+    train_loader = make_loader(size=8, batch_size=4)
+    test_loader = make_loader(size=8, batch_size=4)
+    public_loader = make_loader(size=8, batch_size=4)
+
+    with pytest.warns(UserWarning, match="alpha noise is ignored in practice"):
+        train_private_classifier(
+            model,
+            train_loader,
+            test_loader,
+            config=DPClassifierConfig(
+                epochs=1,
+                learning_rate=0.01,
+                max_grad_norm=1.0,
+                noise_multiplier=1.0,
+                delta=1e-5,
+                alpha=0.2,
+                public_subspace_rank=1,
+                public_subspace_batches=1,
+                public_subspace_use_clipped_gradients=False,
+                project_gradient_to_subspace=True,
+                clip_split=0.25,
+                physical_batch_size=2,
+                max_eval_batches=1,
+            ),
+            device=torch.device("cpu"),
+            public_loader=public_loader,
+        )

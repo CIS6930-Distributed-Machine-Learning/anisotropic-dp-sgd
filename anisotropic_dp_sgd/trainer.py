@@ -521,6 +521,31 @@ def train_private_classifier(
 ) -> DPTrainingArtifacts:
     model = model.to(device)
 
+    if config.project_gradient_to_subspace and config.alpha > 0.0:
+        warnings.warn(
+            "project_gradient_to_subspace discards orthogonal directions after noise is added, "
+            "so the extra anisotropic alpha noise is ignored in practice. Projection runs are "
+            "therefore testing gradient projection, not orthogonal anisotropic noise.",
+            stacklevel=2,
+        )
+    if 0.0 < config.clip_split < 0.5:
+        warnings.warn(
+            "clip_split below 0.5 gives the signal subspace less than half of max_grad_norm, "
+            "which can heavily attenuate useful gradient components and often hurts utility. "
+            "Try a more conservative value like 0.7-0.95 first.",
+            stacklevel=2,
+        )
+    if (
+        not config.public_subspace_use_clipped_gradients
+        and (config.alpha > 0.0 or config.clip_split > 0.0 or config.project_gradient_to_subspace)
+    ):
+        warnings.warn(
+            "Public subspaces are being estimated from raw gradients while private training uses "
+            "clipped gradients. This mismatch can make the learned subspace a poor guide for the "
+            "private mechanism; consider --public-subspace-gradient-source clipped.",
+            stacklevel=2,
+        )
+
     if config.public_pretrain_epochs > 0:
         pretrain_on_public_data(
             model,

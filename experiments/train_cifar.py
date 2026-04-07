@@ -36,8 +36,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--delta", type=float, default=1e-5)
     parser.add_argument("--alphas", type=float, nargs="+", default=[0.0, 4.0])
     parser.add_argument("--public-fraction", type=float, default=0.0)
-    parser.add_argument("--public-subspace-rank", type=int, default=4)
-    parser.add_argument("--public-subspace-batches", type=int, default=4)
+    parser.add_argument("--public-subspace-rank", type=int, default=0)
+    parser.add_argument("--public-subspace-batches", type=int, default=0)
     parser.add_argument(
         "--public-subspace-center",
         choices=["centered", "uncentered"],
