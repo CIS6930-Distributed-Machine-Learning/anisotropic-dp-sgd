@@ -45,6 +45,9 @@ def build_cifar_loaders(
     public_subspace_batch_size = public_subspace_batch_size or batch_size
     generator = torch.Generator().manual_seed(seed)
 
+    _cifar_mean = (0.4914, 0.4822, 0.4465)
+    _cifar_std = (0.2470, 0.2435, 0.2616)
+    
     train_transform = transforms.Compose(
         [
             transforms.RandomCrop(32, padding=4),
