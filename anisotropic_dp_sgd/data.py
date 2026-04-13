@@ -18,7 +18,28 @@ class CIFARLoaders:
     public_size: int
     num_classes: int
 
-
+def _compute_channel_stats(
+    dataset_cls: type,
+    data_root: str | Path,
+    download: bool,
+) -> tuple[tuple[float, ...], tuple[float, ...]]:
+    """Compute per-channel mean and std from the training set."""
+    ds = dataset_cls(root=str(data_root), train=True, transform=transforms.ToTensor(), download=download)
+    loader = DataLoader(ds, batch_size=512, num_workers=0, shuffle=False)
+    pixel_sum = torch.zeros(3)
+    pixel_sq_sum = torch.zeros(3)
+    count = 0
+    for images, _ in loader:
+        b = images.size(0)
+        images = images.view(b, 3, -1)
+        pixel_sum += images.sum(dim=(0, 2))
+        pixel_sq_sum += images.pow(2).sum(dim=(0, 2))
+        count += b * images.size(2)
+    mean = pixel_sum / count
+    std = ((pixel_sq_sum / count) - mean.pow(2)).sqrt()
+    return tuple(mean.tolist()), tuple(std.tolist())
+ 
+ 
 def build_cifar_loaders(
     dataset_name: str,
     *,
@@ -45,9 +66,9 @@ def build_cifar_loaders(
     public_subspace_batch_size = public_subspace_batch_size or batch_size
     generator = torch.Generator().manual_seed(seed)
 
-    _cifar_mean = (0.4914, 0.4822, 0.4465)
-    _cifar_std = (0.2470, 0.2435, 0.2616)
-    
+    channel_mean, channel_std = _compute_channel_stats(dataset_cls, data_root, download)
+
+
     train_transform = transforms.Compose(
         [
             transforms.RandomCrop(32, padding=4),
