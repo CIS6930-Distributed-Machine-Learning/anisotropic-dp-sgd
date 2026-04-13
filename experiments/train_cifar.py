@@ -59,6 +59,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--alpha-decay-epochs", type=int, default=0)
     parser.add_argument("--project-gradient-to-subspace", action="store_true", default=False)
     parser.add_argument("--clip-split", type=float, default=0.0)
+    parser.add_argument("--lr-schedule", default="none", choices=["none", "cosine"])
     parser.add_argument("--public-pretrain-epochs", type=int, default=0)
     parser.add_argument("--public-pretrain-learning-rate", type=float)
     parser.add_argument("--public-pretrain-max-batches", type=int)
@@ -121,6 +122,7 @@ def main() -> None:
             alpha_decay_epochs=args.alpha_decay_epochs,
             project_gradient_to_subspace=args.project_gradient_to_subspace,
             clip_split=args.clip_split,
+            lr_schedule=args.lr_schedule,
             max_train_steps=args.max_train_steps,
             max_eval_batches=args.max_eval_batches,
         )

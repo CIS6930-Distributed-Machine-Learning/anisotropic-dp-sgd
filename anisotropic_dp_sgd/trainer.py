@@ -48,6 +48,7 @@ class DPClassifierConfig:
     alpha_decay_epochs: int = 0
     project_gradient_to_subspace: bool = False
     clip_split: float = 0.0
+    lr_schedule: str = "none"
     max_train_steps: int | None = None
     max_eval_batches: int | None = None
 
@@ -82,6 +83,8 @@ class DPClassifierConfig:
             raise ValueError("optimizer_type must be 'sgd' or 'adam'")
         if not (0.0 <= self.clip_split < 1.0):
             raise ValueError("clip_split must be in [0, 1)")
+        if self.lr_schedule not in ("none", "cosine"):
+            raise ValueError("lr_schedule must be 'none' or 'cosine'")
 
 
 @dataclass
@@ -589,6 +592,13 @@ def train_private_classifier(
             weight_decay=config.weight_decay,
             momentum=config.momentum,
         )
+    scheduler = None
+    if config.lr_schedule == "cosine":
+        total_steps = config.epochs * len(train_loader)
+        scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(
+            optimizer, T_max=total_steps,
+        )
+
     privacy = PrivacyTracker(PrivacyConfig(delta=config.delta))
     parameter_items = _named_trainable_parameters(model)
 
@@ -670,6 +680,8 @@ def train_private_classifier(
                 parameter.grad = noisy_grad
 
             optimizer.step()
+            if scheduler is not None:
+                scheduler.step()
             privacy.step(
                 noise_multiplier=config.noise_multiplier,
                 sample_rate=batch_size / len(train_loader.dataset),
