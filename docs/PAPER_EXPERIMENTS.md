@@ -373,35 +373,3 @@ PYTHONPATH=. python experiments/train_cifar.py \
 | Schedule ablation | `small_cnn_gn` | decay 3 instead of decay 4 | `50.79` mean |
 | Layer ablation | `small_cnn_gn` | conv2 only | `50.90` on seed 0 |
 | Gradient-source ablation | `small_cnn_gn` | raw instead of clipped | `52.89` on seed 0 |
-
-## Suggested Figures
-
-If the paper has space for figures, the best choices are:
-
-- train/test accuracy curves for isotropic vs final anisotropic on `small_cnn_gn`,
-- a bar plot of mean accuracy for:
-  - isotropic `small_cnn`,
-  - anisotropic `small_cnn`,
-  - isotropic `small_cnn_gn`,
-  - anisotropic `small_cnn_gn`,
-- a small ablation plot for:
-  - rank 1,
-  - rank 2,
-  - decay 3,
-  - conv2 only.
-
-## What Not To Overclaim
-
-The paper should avoid claiming:
-
-- that anisotropy universally helps across all architectures,
-- that any anisotropic mechanism works,
-- that aggressive projection or directional clipping are beneficial in this repo,
-- that public splits inside the private training set are a substitute for
-  genuinely public data.
-
-A safe and accurate claim is:
-
-> In this controlled CIFAR-10 setting, a conservative low-rank anisotropic
-> mechanism improves utility over isotropic DP-SGD, especially when paired with a
-> GroupNorm CNN architecture.
