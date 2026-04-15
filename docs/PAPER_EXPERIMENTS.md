@@ -16,21 +16,6 @@ All CIFAR-10 experiments below use the same privacy budget:
 The public split is used only for controlled experimentation and should be
 described as a convenience split, not as a claim of privacy-valid public data.
 
-## Recommended Paper Story
-
-The cleanest paper narrative is:
-
-1. Start with a standard isotropic DP-SGD baseline.
-2. Show that a naive anisotropic implementation on a plain CNN gives only a
-   modest gain.
-3. Show that a DP-friendly architecture with GroupNorm materially improves the
-   utility of both methods.
-4. Show that on the GroupNorm CNN, a conservative anisotropic mechanism
-   produces a clear and repeatable gain over isotropic DP-SGD.
-5. Use ablations to show that the gain comes from a low-rank, early-layer,
-   lightly anisotropic mechanism rather than from aggressive projection,
-   directional clipping, Adam, or larger architectures.
-
 ## Main Results To Include
 
 ### Table 1: Plain CNN Main Comparison
